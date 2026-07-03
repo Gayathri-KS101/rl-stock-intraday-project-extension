@@ -49,10 +49,17 @@ class SimplifiedStockTradingEnv(gym.Env):
     def __init__(self, df, stock_name="UNKNOWN", initial_balance=10000, window_size=20):
         super(SimplifiedStockTradingEnv, self).__init__()
         self.df = df.reset_index(drop=True)
-        from core.features import calculate_rsi
+        from core.features import calculate_rsi, calculate_macd
 
-        self.df['rsi'] = calculate_rsi(self.df['close'])
-        self.df['rsi'] = self.df['rsi'].fillna(50)
+        self.df["rsi"] = calculate_rsi(self.df["close"])
+
+        _, _, macd_hist = calculate_macd(self.df["close"])
+
+        self.df["macd_hist"] = macd_hist
+
+        self.df["rsi"] = self.df["rsi"].fillna(50)
+        self.df["macd_hist"] = self.df["macd_hist"].fillna(0)
+
         self.stock_name = stock_name
         self.initial_balance = initial_balance
         self.window_size = window_size
@@ -63,7 +70,7 @@ class SimplifiedStockTradingEnv(gym.Env):
         self.action_bins = np.linspace(-1.0, 1.0, 21)  # [-1.0, -0.9, ..., 0.9, 1.0]
 
         # State: Price History + Shares Held + Balance
-        total_features = window_size + 3
+        total_features = window_size + 4
 
         self.observation_space = spaces.Box(
             low=-np.inf,
@@ -122,18 +129,20 @@ class SimplifiedStockTradingEnv(gym.Env):
         balance_norm = self.balance / self.initial_balance
         
         # Concatenate state
-        current_rsi = current_row['rsi'] / 100.0
+        current_rsi = current_row["rsi"] / 100.0
+
+        current_macd = np.tanh(current_row["macd_hist"])
 
         state = np.concatenate([
-            prices_norm,
-            [shares_norm],
-            [balance_norm],
-            [current_rsi]
+        prices_norm,
+        [shares_norm],
+        [balance_norm],
+        [current_rsi],
+        [current_macd]
         ])
 
         # Safety clip
         state = np.clip(state, -10, 10)
-        
         return state.astype(np.float32)
     
     def _action_to_position(self, action_idx):

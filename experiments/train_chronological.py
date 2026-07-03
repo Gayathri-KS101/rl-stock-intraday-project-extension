@@ -79,6 +79,12 @@ def train_agent():
     parser.add_argument('--eval-frequency', type=int, default=50)
     parser.add_argument('--eval-episodes', type=int, default=20)
     parser.add_argument('--decision-interval', type=int, default=5)
+    parser.add_argument(
+    '--load-model',
+    type=str,
+    default=None,
+    help='Path to a pretrained model to continue training'
+    )
     args = parser.parse_args()
 
     # Load and split data
@@ -113,19 +119,31 @@ def train_agent():
     
     policy_net = DQN(input_dim, output_dim)
 
-    MODEL_PATH = "/home/gayathri/research_rl/rl-stock-intraday-project/output_data/fake_ppo_run_2026-05-29_15-15-32/policy_net.pth"
+    if args.load_model is not None:
+        print("=" * 100)
+        print(f"Loading pretrained model:")
+        print(args.load_model)
+        print("=" * 100)
 
-    print(f"Loading pretrained RSI model from: {MODEL_PATH}")
+        policy_net.load_state_dict(torch.load(args.load_model))
+        epsilon = 0.15
 
-    policy_net.load_state_dict(torch.load(MODEL_PATH))
+    else:
+        print("=" * 100)
+        print("Training from scratch")
+        print("=" * 100)
+
+        epsilon = 0.30
 
     target_net = DQN(input_dim, output_dim)
     target_net.load_state_dict(policy_net.state_dict())
-    
-    optimizer = optim.Adam(policy_net.parameters(), lr=args.learning_rate)
+
+    optimizer = optim.Adam(
+        policy_net.parameters(),
+        lr=args.learning_rate
+    )
+
     replay_buffer = ReplayBuffer(50000)
-    
-    epsilon = 0.15
 
     rewards_history = []
     
@@ -149,10 +167,15 @@ def train_agent():
     print("="*100)
     print("STARTING PPO TRAINING")
     print("="*100)
-    
+    if args.load_model:
+        print("Mode: Continue Training")
+    else:
+        print("Mode: Fresh Training")
     for episode in range(args.episodes):
         
         # Sample a trading day
+        
+
         day_data, stock_name = random.choice(train_days)
         env = SimplifiedStockTradingEnv(
             day_data, stock_name=stock_name, initial_balance=args.initial_balance

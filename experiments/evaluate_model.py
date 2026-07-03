@@ -59,7 +59,7 @@ def load_training_config(run_dir):
     return config
 
 
-def evaluate_agent(run_dir, num_eval_episodes=30, initial_balance=10000):
+def evaluate_agent(run_dir, num_eval_episodes=None, initial_balance=10000):
     """
     Evaluate trained agent on test set
     
@@ -107,6 +107,22 @@ def evaluate_agent(run_dir, num_eval_episodes=30, initial_balance=10000):
     all_files = glob.glob('processed_data/*.csv')
     train_days, test_days, splitter = load_and_split_data(all_files, train_ratio=0.7, min_minutes_per_day=60)
     print(f"✅ Found {len(test_days)} test trading days")
+    print("\n========== DATASET CHECK ==========")
+
+    print(f"Training days : {len(train_days)}")
+    print(f"Testing days  : {len(test_days)}")
+
+    print("\nTrain:")
+    print(train_days[0][0]["date"].min())
+    print(train_days[-1][0]["date"].max())
+
+    print("\nTest:")
+    print(test_days[0][0]["date"].min())
+    print(test_days[-1][0]["date"].max())
+
+    print("===================================\n")
+    if num_eval_episodes is None:
+        num_eval_episodes = len(test_days)
     
     # Initialize agent
     dummy_day_data, dummy_stock_name = test_days[0]
@@ -123,9 +139,12 @@ def evaluate_agent(run_dir, num_eval_episodes=30, initial_balance=10000):
     print(f"✅ Model loaded (Input: {input_dim}D, Output: {output_dim} actions)")
     
     # Run evaluation episodes
-    print(f"\n{'='*100}")
-    print(f"RUNNING {num_eval_episodes} EVALUATION EPISODES ON TEST SET")
-    print(f"{'='*100}")
+    print("=" * 100)
+    print("RUNNING MODEL EVALUATION")
+    print("=" * 100)
+    print(f"Evaluation Episodes : {num_eval_episodes}")
+    print(f"Test Days Available : {len(test_days)}")
+    print(f"Coverage            : {(num_eval_episodes/len(test_days))*100:.1f}%")
     
     eval_metrics = {
         'Episode': [],
@@ -142,8 +161,13 @@ def evaluate_agent(run_dir, num_eval_episodes=30, initial_balance=10000):
     eval_output_dir = os.path.join(run_dir, 'evaluation_results')
     os.makedirs(eval_output_dir, exist_ok=True)
     
-    for eval_ep in range(min(num_eval_episodes, len(test_days))):
-        day_data, stock_name = test_days[eval_ep % len(test_days)]
+    
+
+    num_eval_episodes = min(num_eval_episodes, len(test_days))
+    overall_actions = []
+
+    for eval_ep in range(num_eval_episodes):
+        day_data, stock_name = test_days[eval_ep]
         env = SimplifiedStockTradingEnv(
             day_data, stock_name=stock_name, initial_balance=initial_balance
         )
@@ -152,12 +176,15 @@ def evaluate_agent(run_dir, num_eval_episodes=30, initial_balance=10000):
         done = False
         total_reward = 0
         net_worth_history = [env.net_worth]
+       
+        
         
         while not done:
             with torch.no_grad():
                 state_t = torch.FloatTensor(state).unsqueeze(0)
                 q_values = policy_net(state_t).cpu().numpy()[0]
                 action = np.argmax(q_values)  # Greedy (no exploration on test set)
+                overall_actions.append(action)
             
             next_state, reward, done, _, _ = env.step(action)
             total_reward += reward
@@ -189,9 +216,39 @@ def evaluate_agent(run_dir, num_eval_episodes=30, initial_balance=10000):
         status = "✅ PROFIT" if percent_return > 0 else "❌ LOSS"
         print(f"Eval {eval_ep+1:3d} | {stock_name:12s} | Return: {percent_return:+7.2f}% | "
               f"Net Worth: ${env.net_worth:10,.2f} | Trades: {env.num_trades:3d} | {status}")
-    
+    print(f"\nTotal Decisions Taken: {len(overall_actions)}")
+    counts = np.bincount(overall_actions, minlength=21)
+
+    positions = np.linspace(-1.0, 1.0, 21)
+
+    print("\nOverall Action Distribution")
+    print("-" * 45)
+
+    for i, (pos, cnt) in enumerate(zip(positions, counts)):
+        print(f"{i:2d} ({pos:+.1f}) : {cnt}")
     # Save evaluation results
+
     eval_df = pd.DataFrame(eval_metrics)
+    print("\nAverage Return by Stock")
+    print(
+        eval_df.groupby("Stock")["Percent_Return"]
+            .mean()
+            .sort_values(ascending=False)
+    )
+    print(eval_df["Percent_Return"].describe())
+    print("\nTop 10 Best Days")
+    print(
+        eval_df.nlargest(10, "Percent_Return")[
+            ["Episode", "Stock", "Percent_Return"]
+        ]
+    )
+
+    print("\nTop 10 Worst Days")
+    print(
+        eval_df.nsmallest(10, "Percent_Return")[
+            ["Episode", "Stock", "Percent_Return"]
+        ]
+    )
     eval_csv_path = os.path.join(eval_output_dir, 'evaluation_results.csv')
     eval_df.to_csv(eval_csv_path, index=False)
     print(f"\n✅ Saved evaluation results to: {eval_csv_path}")
@@ -202,6 +259,8 @@ def evaluate_agent(run_dir, num_eval_episodes=30, initial_balance=10000):
     print(f"{'='*100}\n")
     
     eval_returns = eval_df['Percent_Return'].values
+    print("\nTrade Statistics")
+    print(eval_df["Number_of_Trades"].describe())
     eval_net_worths = eval_df['Final_Net_Worth'].values
     eval_trades = eval_df['Number_of_Trades'].values
     eval_drawdowns = eval_df['Max_Drawdown'].values
@@ -289,8 +348,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description='Evaluate trained DQN agent on test set.')
     parser.add_argument('--run-dir', type=str, required=True,
                        help='Path to training run directory (e.g., output_data/fake_ppo_run_2026-05-19_19-54-08)')
-    parser.add_argument('--eval-episodes', type=int, default=30,
-                       help='Number of evaluation episodes to run (default: 30)')
+    parser.add_argument(
+    "--eval-episodes",
+    type=int,
+    default=None,
+    help="Number of evaluation episodes. Default: evaluate every test day."
+)
     parser.add_argument('--initial-balance', type=float, default=10000,
                        help='Starting balance for evaluation (default: 10000)')
     

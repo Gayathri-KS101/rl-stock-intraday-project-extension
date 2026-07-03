@@ -23,7 +23,7 @@ def get_latest_run(root_dir="output_data"):
     runs = sorted(glob.glob(pattern), key=os.path.getmtime, reverse=True)
     return runs[0] if runs else None
 
-def run_training(episodes=200, log_episodes=1):
+def run_training(episodes, log_episodes, load_model):
     """Run training script"""
     print("\n" + "="*100)
     print("STEP 1: TRAINING")
@@ -31,10 +31,18 @@ def run_training(episodes=200, log_episodes=1):
     print(f"Training for {episodes} episodes...\n")
     
     cmd = [
-        "python3", "train_chronological.py",
-        "--episodes", str(episodes),
-        "--log-episodes", str(log_episodes)
+    "python3",
+    "-m",
+    "experiments.train_chronological",
+    "--episodes", str(episodes),
+    "--log-episodes", str(log_episodes),
     ]
+
+    if load_model:
+        cmd.extend([
+            "--load-model",
+            load_model
+        ])
     
     result = subprocess.run(cmd, cwd=os.getcwd())
     
@@ -45,22 +53,33 @@ def run_training(episodes=200, log_episodes=1):
     print(f"\n✅ Training completed successfully!")
     return True
 
-def run_evaluation(run_dir, eval_episodes=30):
+def run_evaluation(run_dir, eval_episodes=None):
     """Run evaluation script"""
     print("\n" + "="*100)
     print("STEP 2: EVALUATION")
     print("="*100)
-    print(f"Evaluating on test set ({eval_episodes} episodes)...\n")
+    if eval_episodes is None:
+        print("Evaluating on ALL test days...\n")
+    else:
+        print(f"Evaluating on {eval_episodes} test episodes...\n")
     
     if not os.path.exists(run_dir):
         print(f"❌ Error: Run directory not found: {run_dir}")
         return False
     
     cmd = [
-        "python3", "evaluate_model.py",
-        "--run-dir", run_dir,
-        "--eval-episodes", str(eval_episodes)
+    "python3",
+    "-m",
+    "experiments.evaluate_model",
+    "--run-dir",
+    run_dir,
     ]
+
+    if eval_episodes is not None:
+        cmd.extend([
+            "--eval-episodes",
+            str(eval_episodes)
+        ])
     
     result = subprocess.run(cmd, cwd=os.getcwd())
     
@@ -139,10 +158,16 @@ if __name__ == "__main__":
                        help='Number of training episodes (default: 200)')
     parser.add_argument('--log-episodes', type=int, default=1,
                        help='Log every N episodes (default: 1, i.e., log all)')
-    parser.add_argument('--eval-episodes', type=int, default=30,
-                       help='Number of evaluation episodes (default: 30)')
+    parser.add_argument('--eval-episodes', type=int, default=None,
+                        help="Evaluate all test days by default.")
     parser.add_argument('--initial-balance', type=float, default=10000,
                        help='Starting balance (default: 10000)')
+    parser.add_argument(
+    "--load-model",
+    type=str,
+    default=None,
+    help="Continue training from an existing model."
+)
     
     args = parser.parse_args()
     
@@ -155,7 +180,11 @@ if __name__ == "__main__":
     print(f"Initial Balance:    ${args.initial_balance:,.2f}")
     
     # Step 1: Train
-    if not run_training(args.episodes, args.log_episodes):
+    if not run_training(
+        args.episodes,
+        args.log_episodes,
+        args.load_model
+    ):
         sys.exit(1)
     
     # Step 2: Get latest run
