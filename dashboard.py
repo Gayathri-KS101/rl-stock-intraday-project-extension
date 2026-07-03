@@ -36,6 +36,7 @@ st.set_page_config(
 # CONSTANTS
 # ============================================================================
 OUTPUT_ROOT = "output_data"
+LIVE_LOG_ROOT = "logs"           # written by live/live_trader.py
 REFRESH_INTERVAL_SEC = 2
 
 COLOUR_BUY     = "#00c853"
@@ -156,6 +157,187 @@ def load_evaluation_history(run_dir: str) -> pd.DataFrame | None:
 def load_final_eval(run_dir: str) -> pd.DataFrame | None:
     path = os.path.join(run_dir, "evaluation_results", "final_test_evaluation.csv")
     return _safe_read_csv(path)
+
+
+# ---------------------------------------------------------------------------
+# Live session loaders
+# ---------------------------------------------------------------------------
+
+def detect_latest_live_session(root: str = LIVE_LOG_ROOT) -> str | None:
+    """Return path of the most-recent live_session_* folder."""
+    folders = sorted(
+        glob.glob(os.path.join(root, "live_session_*")),
+        key=os.path.getmtime,
+        reverse=True,
+    )
+    return folders[0] if folders else None
+
+
+def load_live_signals(session_dir: str) -> pd.DataFrame | None:
+    """Load signals.csv written by live_trader.py."""
+    return _safe_read_csv(os.path.join(session_dir, "signals.csv"))
+
+
+def load_live_pnl(session_dir: str) -> pd.DataFrame | None:
+    """Load pnl.csv written by live_trader.py."""
+    return _safe_read_csv(os.path.join(session_dir, "pnl.csv"))
+
+
+def load_live_trades(session_dir: str) -> pd.DataFrame | None:
+    """Load trades.csv written by live_trader.py."""
+    return _safe_read_csv(os.path.join(session_dir, "trades.csv"))
+
+
+# ---------------------------------------------------------------------------
+# Live session renderer
+# ---------------------------------------------------------------------------
+
+def render_live_session() -> None:
+    """Render the Live Session tab content."""
+    session_dir = detect_latest_live_session()
+
+    if session_dir is None:
+        st.info(
+            "No live session found yet.  "
+            "Start the live trader with:  \n"
+            "```\npython live/live_trader.py\n```"
+        )
+        return
+
+    session_name = os.path.basename(session_dir)
+    st.caption(f"Session: `{session_name}` · "
+               f"Last refresh: `{time.strftime('%H:%M:%S')}`")
+
+    signals_df = load_live_signals(session_dir)
+    pnl_df     = load_live_pnl(session_dir)
+    trades_df  = load_live_trades(session_dir)
+
+    if signals_df is None or len(signals_df) == 0:
+        st.info("Waiting for first live signal…  "
+                "Signals appear once market opens (09:15 IST) and the buffer warms up.")
+        return
+
+    last = signals_df.iloc[-1]
+
+    # ── KPI Row ──────────────────────────────────────────────────────────────
+    k1, k2, k3, k4, k5, k6 = st.columns(6)
+
+    net_worth  = float(last.get("net_worth", 10000))
+    ret_pct    = (net_worth - 10000) / 10000 * 100
+    action_val = float(last.get("action_value", 0))
+    shares     = float(last.get("shares_held", 0))
+    balance    = float(last.get("balance", 10000))
+    price      = float(last.get("price", 0))
+    n_trades   = int(last.get("step", 0))  # approximate
+
+    with k1:
+        metric_card("Net Worth",
+                    f"₹{net_worth:,.2f}",
+                    colour=COLOUR_BUY if net_worth >= 10000 else COLOUR_SELL)
+    with k2:
+        metric_card("Return",
+                    f"{ret_pct:+.2f}%",
+                    colour=COLOUR_BUY if ret_pct >= 0 else COLOUR_SELL)
+    with k3:
+        pos_label = ("🟢 LONG" if action_val > 0.1 else
+                     "🔴 SHORT" if action_val < -0.1 else "⚪ FLAT")
+        metric_card("Position", pos_label,
+                    delta=f"{action_val:+.2f}")
+    with k4:
+        metric_card("NIFTY Price", f"₹{price:,.2f}")
+    with k5:
+        metric_card("Shares Held", str(int(shares)))
+    with k6:
+        metric_card("Cash", f"₹{balance:,.2f}")
+
+    st.divider()
+
+    # ── Net Worth Curve ───────────────────────────────────────────────────────
+    st.subheader("📈 Real-Time P&L Curve")
+    if pnl_df is not None and len(pnl_df) > 0:
+        fig_pnl = go.Figure()
+        fig_pnl.add_trace(go.Scatter(
+            x=pnl_df["timestamp"].astype(str),
+            y=pnl_df["net_worth"].astype(float),
+            mode="lines+markers",
+            line=dict(color=COLOUR_NET_WORTH, width=2),
+            marker=dict(size=4),
+            name="Net Worth",
+        ))
+        fig_pnl.add_hline(
+            y=10000,
+            line_dash="dash",
+            line_color="#9e9e9e",
+            annotation_text="Initial ₹10,000",
+        )
+        fig_pnl.update_layout(
+            template="plotly_dark",
+            height=280,
+            margin=dict(l=10, r=10, t=20, b=10),
+            yaxis_title="₹",
+            xaxis_title="Time (HH:MM)",
+            showlegend=False,
+        )
+        st.plotly_chart(fig_pnl, use_container_width=True)
+    else:
+        st.info("P&L data loading…")
+
+    # ── Price + Signal ────────────────────────────────────────────────────────
+    st.subheader("📊 Price & Position Signal")
+    if len(signals_df) > 0:
+        fig2 = make_subplots(
+            rows=2, cols=1,
+            shared_xaxes=True,
+            row_heights=[0.6, 0.4],
+            vertical_spacing=0.08,
+        )
+        # Price line
+        fig2.add_trace(go.Scatter(
+            x=signals_df["timestamp"].astype(str),
+            y=signals_df["price"].astype(float),
+            mode="lines",
+            line=dict(color=COLOUR_PRICE, width=1.5),
+            name="NIFTY Price",
+        ), row=1, col=1)
+        # Position signal bar (coloured by direction)
+        action_vals = signals_df["action_value"].astype(float)
+        bar_colours = [
+            COLOUR_BUY if v > 0.1 else (COLOUR_SELL if v < -0.1 else COLOUR_HOLD)
+            for v in action_vals
+        ]
+        fig2.add_trace(go.Bar(
+            x=signals_df["timestamp"].astype(str),
+            y=action_vals,
+            marker_color=bar_colours,
+            name="Position Signal",
+            opacity=0.8,
+        ), row=2, col=1)
+        fig2.add_hline(y=0, line_color="#555", line_dash="dot", row=2, col=1)
+
+        fig2.update_layout(
+            template="plotly_dark",
+            height=420,
+            margin=dict(l=10, r=10, t=20, b=10),
+            showlegend=False,
+        )
+        fig2.update_yaxes(title_text="₹",    row=1, col=1)
+        fig2.update_yaxes(title_text="Signal", tickformat=".1f",
+                          range=[-1.1, 1.1],  row=2, col=1)
+        st.plotly_chart(fig2, use_container_width=True)
+
+    # ── Recent Trades ─────────────────────────────────────────────────────────
+    st.subheader("🔄 Recent Trades")
+    if trades_df is not None and len(trades_df) > 0:
+        display_cols = [c for c in
+                        ["timestamp", "price", "direction", "shares", "value", "commission", "note"]
+                        if c in trades_df.columns]
+        st.dataframe(
+            trades_df[display_cols].tail(20).sort_index(ascending=False),
+            use_container_width=True,
+            height=300,
+        )
+    else:
+        st.info("No trades executed yet in this session.")
 
 
 # ============================================================================
@@ -493,201 +675,214 @@ def render_dashboard() -> None:
 
     # ── Header ────────────────────────────────────────────────────────────────
     st.markdown(
-        "<h1 style='margin-bottom:0'>📈 DQN Trading — Live Dashboard</h1>",
+        "<h1 style='margin-bottom:0'>📈 DQN Trading — Dashboard</h1>",
         unsafe_allow_html=True,
     )
-    st.caption(f"Run: `{os.path.basename(run_dir)}` · Last refresh: `{time.strftime('%H:%M:%S')}`")
     st.divider()
 
-    # ── SECTION A: Live Episode Monitor ───────────────────────────────────────
-    st.subheader("A — Live Episode Monitor")
+    # ── TABS ──────────────────────────────────────────────────────────────────
+    tab_training, tab_live = st.tabs(["🏋️ Training Monitor", "🟢 Live Session (Paper)"])
 
-    if metrics_df is not None and len(metrics_df) > 0:
-        last = metrics_df.iloc[-1]
-        c1, c2, c3, c4, c5, c6 = st.columns(6)
-        with c1:
-            metric_card("Episode", str(int(last["Episode"])))
-        with c2:
-            nw = last["Final_Net_Worth"]
-            metric_card("Net Worth", f"${nw:,.2f}",
-                        colour=COLOUR_BUY if nw >= 10000 else COLOUR_SELL)
-        with c3:
-            ret = last["Percent_Return"]
-            metric_card("Return", f"{ret:+.2f}%",
-                        colour=COLOUR_BUY if ret >= 0 else COLOUR_SELL)
-        with c4:
-            metric_card("Trades", str(int(last["Number_of_Trades"])))
-        with c5:
-            metric_card("Reward", f"{last['Total_Reward']:.4f}")
-        with c6:
-            total_eps = len(metrics_df)
-            win_rate  = (metrics_df["Percent_Return"] > 0).mean() * 100
-            metric_card("Win Rate", f"{win_rate:.1f}%",
-                        colour=COLOUR_BUY if win_rate >= 50 else COLOUR_SELL)
-    else:
-        st.info("Waiting for first episode to complete…")
+    # ══════════════════════════════════════════════════════════════════════════
+    # TAB 1 — Training Monitor (original content)
+    # ══════════════════════════════════════════════════════════════════════════
+    with tab_training:
+        st.caption(f"Run: `{os.path.basename(run_dir)}` · Last refresh: `{time.strftime('%H:%M:%S')}`")
 
-    st.divider()
+        # ── SECTION A: Live Episode Monitor ───────────────────────────────────────
+        st.subheader("A — Live Episode Monitor")
 
-    # ── SECTION B: Equity Curve ────────────────────────────────────────────────
-    st.subheader("B — Live Equity Curve (Latest Episode)")
-
-    if ep_log is not None:
-        st.plotly_chart(build_equity_curve(ep_log), width="stretch")
-    else:
-        st.info("No episode logs found yet. Waiting for first logged episode…")
-
-    # ── SECTION B.5: Latest Step Action & Q-Values ────────────────────────────
-    st.subheader("B.5 — Latest Step: Action & Q-Values")
-    
-    if ep_log is not None and len(ep_log) > 0:
-        last_step = ep_log.iloc[-1]
-        
-        # Get action column name
-        action_col = _get_action_value_column(ep_log)
-        action_value = last_step[action_col]
-        
-        # Format action text
-        if action_col == "Action_Value":
-            action_text = _format_action_text(action_value)
-            q_preview = last_step.get("Q_Values_Preview", "N/A")
-            chosen_q = last_step.get("Chosen_Q_Value", "N/A")
+        if metrics_df is not None and len(metrics_df) > 0:
+            last = metrics_df.iloc[-1]
+            c1, c2, c3, c4, c5, c6 = st.columns(6)
+            with c1:
+                metric_card("Episode", str(int(last["Episode"])))
+            with c2:
+                nw = last["Final_Net_Worth"]
+                metric_card("Net Worth", f"${nw:,.2f}",
+                            colour=COLOUR_BUY if nw >= 10000 else COLOUR_SELL)
+            with c3:
+                ret = last["Percent_Return"]
+                metric_card("Return", f"{ret:+.2f}%",
+                            colour=COLOUR_BUY if ret >= 0 else COLOUR_SELL)
+            with c4:
+                metric_card("Trades", str(int(last["Number_of_Trades"])))
+            with c5:
+                metric_card("Reward", f"{last['Total_Reward']:.4f}")
+            with c6:
+                total_eps = len(metrics_df)
+                win_rate  = (metrics_df["Percent_Return"] > 0).mean() * 100
+                metric_card("Win Rate", f"{win_rate:.1f}%",
+                            colour=COLOUR_BUY if win_rate >= 50 else COLOUR_SELL)
         else:
-            # Old format
-            action_text = "BUY" if action_value == 1 else "HOLD"
-            q_preview = f"Q_Hold={last_step.get('Q_Cash', 'N/A')}, Q_Buy={last_step.get('Q_Invest', 'N/A')}"
-            chosen_q = last_step.get("Chosen_Q_Value", "N/A")
-        
-        ac1, ac2, ac3, ac4 = st.columns(4)
-        with ac1:
-            metric_card("Latest Action", action_text, delta=f"Value: {action_value:.2f}")
-        with ac2:
-            metric_card("Chosen Q-Value", f"{chosen_q:.4f}")
-        with ac3:
-            price = last_step.get("Current_Price", 0)
-            metric_card("Current Price", f"${price:.2f}")
-        with ac4:
-            shares = last_step.get("Shares_Held", 0)
-            metric_card("Shares Held", f"{int(shares)}")
-        
-        # Q-values detail box
-        st.markdown(f"**Q-Values Preview:** {q_preview}")
-    else:
-        st.info("Waiting for first step data…")
+            st.info("Waiting for first episode to complete…")
 
-    st.divider()
+        st.divider()
 
-    # ── SECTION C: Risk Metrics ────────────────────────────────────────────────
-    st.subheader("C — Risk Metrics Panel")
+        # ── SECTION B: Equity Curve ────────────────────────────────────────────────
+        st.subheader("B — Live Equity Curve (Latest Episode)")
 
-    if ep_log is not None and metrics_df is not None:
-        nw_arr   = ep_log["Net_Worth"].values
-        rewards  = metrics_df["Total_Reward"]
-        max_dd   = compute_max_drawdown(nw_arr)
-        roll_vol = compute_rolling_volatility(rewards)
-        sharpe   = compute_sharpe(rewards)
-        n_total  = len(ep_log)
-        expl_pct = ep_log["Decision_Reason"].str.contains("Exploration").mean() * 100
-        
-        # Handle both old and new Q-value column names
-        if "Q_Cash" in ep_log.columns and "Q_Invest" in ep_log.columns:
-            avg_qc = ep_log["Q_Cash"].mean()
-            avg_qi = ep_log["Q_Invest"].mean()
-            has_qc_qi = True
-        elif "Chosen_Q_Value" in ep_log.columns:
-            avg_qc = ep_log["Chosen_Q_Value"].mean()
-            avg_qi = 0  # Not applicable for PPO
-            has_qc_qi = True
+        if ep_log is not None:
+            st.plotly_chart(build_equity_curve(ep_log), width="stretch")
         else:
-            avg_qc = 0
-            avg_qi = 0
-            has_qc_qi = False
+            st.info("No episode logs found yet. Waiting for first logged episode…")
 
-        rc1, rc2, rc3, rc4, rc5, rc6 = st.columns(6)
-        with rc1:
-            metric_card("Max Drawdown", f"{max_dd:.2f}%",
-                        colour=COLOUR_SELL if max_dd < -2 else "#ffa726")
-        with rc2:
-            metric_card("Rolling Vol (20)", f"{roll_vol:.4f}")
-        with rc3:
-            metric_card("Sharpe-Like", f"{sharpe:.3f}",
-                        colour=COLOUR_BUY if sharpe > 0 else COLOUR_SELL)
-        with rc4:
-            metric_card("Exploration", f"{expl_pct:.1f}%")
-        with rc5:
-            if has_qc_qi and avg_qc > 0:
-                # Old format: show Q_Cash (Hold)
-                if "Q_Cash" in ep_log.columns:
-                    metric_card("Avg Q_Hold", f"{avg_qc:.4f}")
-                # PPO format: show average Chosen Q-value
+        # ── SECTION B.5: Latest Step Action & Q-Values ────────────────────────────
+        st.subheader("B.5 — Latest Step: Action & Q-Values")
+
+        if ep_log is not None and len(ep_log) > 0:
+            last_step = ep_log.iloc[-1]
+
+            # Get action column name
+            action_col = _get_action_value_column(ep_log)
+            action_value = last_step[action_col]
+
+            # Format action text
+            if action_col == "Action_Value":
+                action_text = _format_action_text(action_value)
+                q_preview = last_step.get("Q_Values_Preview", "N/A")
+                chosen_q = last_step.get("Chosen_Q_Value", "N/A")
+            else:
+                # Old format
+                action_text = "BUY" if action_value == 1 else "HOLD"
+                q_preview = f"Q_Hold={last_step.get('Q_Cash', 'N/A')}, Q_Buy={last_step.get('Q_Invest', 'N/A')}"
+                chosen_q = last_step.get("Chosen_Q_Value", "N/A")
+
+            ac1, ac2, ac3, ac4 = st.columns(4)
+            with ac1:
+                metric_card("Latest Action", action_text, delta=f"Value: {action_value:.2f}")
+            with ac2:
+                metric_card("Chosen Q-Value", f"{chosen_q:.4f}")
+            with ac3:
+                price = last_step.get("Current_Price", 0)
+                metric_card("Current Price", f"${price:.2f}")
+            with ac4:
+                shares = last_step.get("Shares_Held", 0)
+                metric_card("Shares Held", f"{int(shares)}")
+
+            # Q-values detail box
+            st.markdown(f"**Q-Values Preview:** {q_preview}")
+        else:
+            st.info("Waiting for first step data…")
+
+        st.divider()
+
+        # ── SECTION C: Risk Metrics ────────────────────────────────────────────────
+        st.subheader("C — Risk Metrics Panel")
+
+        if ep_log is not None and metrics_df is not None:
+            nw_arr   = ep_log["Net_Worth"].values
+            rewards  = metrics_df["Total_Reward"]
+            max_dd   = compute_max_drawdown(nw_arr)
+            roll_vol = compute_rolling_volatility(rewards)
+            sharpe   = compute_sharpe(rewards)
+            n_total  = len(ep_log)
+            expl_pct = ep_log["Decision_Reason"].str.contains("Exploration").mean() * 100
+
+            # Handle both old and new Q-value column names
+            if "Q_Cash" in ep_log.columns and "Q_Invest" in ep_log.columns:
+                avg_qc = ep_log["Q_Cash"].mean()
+                avg_qi = ep_log["Q_Invest"].mean()
+                has_qc_qi = True
+            elif "Chosen_Q_Value" in ep_log.columns:
+                avg_qc = ep_log["Chosen_Q_Value"].mean()
+                avg_qi = 0  # Not applicable for PPO
+                has_qc_qi = True
+            else:
+                avg_qc = 0
+                avg_qi = 0
+                has_qc_qi = False
+
+            rc1, rc2, rc3, rc4, rc5, rc6 = st.columns(6)
+            with rc1:
+                metric_card("Max Drawdown", f"{max_dd:.2f}%",
+                            colour=COLOUR_SELL if max_dd < -2 else "#ffa726")
+            with rc2:
+                metric_card("Rolling Vol (20)", f"{roll_vol:.4f}")
+            with rc3:
+                metric_card("Sharpe-Like", f"{sharpe:.3f}",
+                            colour=COLOUR_BUY if sharpe > 0 else COLOUR_SELL)
+            with rc4:
+                metric_card("Exploration", f"{expl_pct:.1f}%")
+            with rc5:
+                if has_qc_qi and avg_qc > 0:
+                    if "Q_Cash" in ep_log.columns:
+                        metric_card("Avg Q_Hold", f"{avg_qc:.4f}")
+                    else:
+                        metric_card("Avg Q-Value", f"{avg_qc:.4f}")
                 else:
-                    metric_card("Avg Q-Value", f"{avg_qc:.4f}")
-            else:
-                metric_card("Avg Q", "N/A")
-        with rc6:
-            if has_qc_qi and "Q_Invest" in ep_log.columns and avg_qi > 0:
-                metric_card("Avg Q_Buy", f"{avg_qi:.4f}")
-            else:
-                metric_card("Metrics", "See Plot")
+                    metric_card("Avg Q", "N/A")
+            with rc6:
+                if has_qc_qi and "Q_Invest" in ep_log.columns and avg_qi > 0:
+                    metric_card("Avg Q_Buy", f"{avg_qi:.4f}")
+                else:
+                    metric_card("Metrics", "See Plot")
 
-        # Show Q-value plot if available (works for both old and new formats)
-        if "Q_Cash" in ep_log.columns or "Chosen_Q_Value" in ep_log.columns:
-            st.plotly_chart(build_q_value_plot(ep_log), width="stretch")
-    else:
-        st.info("Risk metrics available after first logged episode.")
+            # Show Q-value plot if available (works for both old and new formats)
+            if "Q_Cash" in ep_log.columns or "Chosen_Q_Value" in ep_log.columns:
+                st.plotly_chart(build_q_value_plot(ep_log), width="stretch")
+        else:
+            st.info("Risk metrics available after first logged episode.")
 
-    st.divider()
+        st.divider()
 
-    # ── SECTION D: Distributions ───────────────────────────────────────────────
-    st.subheader("D — Distributions")
+        # ── SECTION D: Distributions ───────────────────────────────────────────────
+        st.subheader("D — Distributions")
 
-    if metrics_df is not None and len(metrics_df) >= 2:
-        col_left, col_right = st.columns(2)
-        with col_left:
-            st.plotly_chart(build_return_histogram(metrics_df), width="stretch")
-        with col_right:
-            st.plotly_chart(build_trade_histogram(metrics_df), width="stretch")
+        if metrics_df is not None and len(metrics_df) >= 2:
+            col_left, col_right = st.columns(2)
+            with col_left:
+                st.plotly_chart(build_return_histogram(metrics_df), width="stretch")
+            with col_right:
+                st.plotly_chart(build_trade_histogram(metrics_df), width="stretch")
 
-        st.plotly_chart(build_reward_curve(metrics_df), width="stretch")
-    else:
-        st.info("Distributions available after at least 2 episodes complete.")
+            st.plotly_chart(build_reward_curve(metrics_df), width="stretch")
+        else:
+            st.info("Distributions available after at least 2 episodes complete.")
 
-    st.divider()
+        st.divider()
 
-    # ── SECTION E: Evaluation Summary ─────────────────────────────────────────
-    st.subheader("E — Evaluation Summary")
+        # ── SECTION E: Evaluation Summary ─────────────────────────────────────────
+        st.subheader("E — Evaluation Summary")
 
-    eval_source = final_eval if final_eval is not None else eval_df
+        eval_source = final_eval if final_eval is not None else eval_df
 
-    if eval_source is not None and len(eval_source) > 0:
-        row = eval_source.iloc[-1]
+        if eval_source is not None and len(eval_source) > 0:
+            row = eval_source.iloc[-1]
 
-        ec1, ec2, ec3, ec4, ec5, ec6 = st.columns(6)
-        with ec1:
-            wr = row["win_rate"]
-            metric_card("Win Rate", f"{wr:.1f}%",
-                        colour=COLOUR_BUY if wr >= 50 else COLOUR_SELL)
-        with ec2:
-            metric_card("Avg Return", f"{row['avg_return']:.2f}%",
-                        colour=COLOUR_BUY if row["avg_return"] >= 0 else COLOUR_SELL)
-        with ec3:
-            metric_card("Std Return", f"{row['std_return']:.2f}%")
-        with ec4:
-            metric_card("Best Return", f"{row['best_return']:.2f}%", colour=COLOUR_BUY)
-        with ec5:
-            metric_card("Worst Return", f"{row['worst_return']:.2f}%", colour=COLOUR_SELL)
-        with ec6:
-            metric_card("Avg Trades", f"{row['avg_trades']:.1f}")
+            ec1, ec2, ec3, ec4, ec5, ec6 = st.columns(6)
+            with ec1:
+                wr = row["win_rate"]
+                metric_card("Win Rate", f"{wr:.1f}%",
+                            colour=COLOUR_BUY if wr >= 50 else COLOUR_SELL)
+            with ec2:
+                metric_card("Avg Return", f"{row['avg_return']:.2f}%",
+                            colour=COLOUR_BUY if row["avg_return"] >= 0 else COLOUR_SELL)
+            with ec3:
+                metric_card("Std Return", f"{row['std_return']:.2f}%")
+            with ec4:
+                metric_card("Best Return", f"{row['best_return']:.2f}%", colour=COLOUR_BUY)
+            with ec5:
+                metric_card("Worst Return", f"{row['worst_return']:.2f}%", colour=COLOUR_SELL)
+            with ec6:
+                metric_card("Avg Trades", f"{row['avg_trades']:.1f}")
 
-        if eval_df is not None and len(eval_df) >= 2:
-            st.plotly_chart(build_eval_timeline(eval_df), width="stretch")
-    else:
-        st.info("Evaluation data available after first evaluation checkpoint.")
+            if eval_df is not None and len(eval_df) >= 2:
+                st.plotly_chart(build_eval_timeline(eval_df), width="stretch")
+        else:
+            st.info("Evaluation data available after first evaluation checkpoint.")
 
-    # ── Auto-refresh ──────────────────────────────────────────────────────────
+    # ══════════════════════════════════════════════════════════════════════════
+    # TAB 2 — Live Session (Paper Trading)
+    # ══════════════════════════════════════════════════════════════════════════
+    with tab_live:
+        render_live_session()
+
+    # ── Auto-refresh (applies to both tabs) ──────────────────────────────────
     if auto_refresh:
         time.sleep(REFRESH_INTERVAL_SEC)
         st.rerun()
+
 
 
 # ============================================================================

@@ -140,7 +140,7 @@ class ChronologicalDaySplitter:
         
         print(f"\nTEMPORAL INTEGRITY:")
         print(f"  Train ends before Test: {info['train_last_date'] < info['test_first_date']}")
-        print(f"  No overlap:             ✓ Guaranteed by chronological split")
+        print(f"  No overlap:             [OK] Guaranteed by chronological split")
         
         print("="*100 + "\n")
     

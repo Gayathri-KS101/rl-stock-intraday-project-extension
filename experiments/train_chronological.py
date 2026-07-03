@@ -113,11 +113,14 @@ def train_agent():
     
     policy_net = DQN(input_dim, output_dim)
 
-    MODEL_PATH = "/home/gayathri/research_rl/rl-stock-intraday-project/output_data/fake_ppo_run_2026-05-29_15-15-32/policy_net.pth"
-
-    print(f"Loading pretrained RSI model from: {MODEL_PATH}")
-
-    policy_net.load_state_dict(torch.load(MODEL_PATH))
+    # --- Optional: load a pretrained model to continue training ---
+    # MODEL_PATH = "output_data/your_run/policy_net.pth"
+    # if os.path.exists(MODEL_PATH):
+    #     policy_net.load_state_dict(torch.load(MODEL_PATH, map_location='cpu'))
+    #     print(f"Loaded pretrained model from: {MODEL_PATH}")
+    # else:
+    #     print("No pretrained model found — training from scratch.")
+    print("Training from scratch.")
 
     target_net = DQN(input_dim, output_dim)
     target_net.load_state_dict(policy_net.state_dict())
